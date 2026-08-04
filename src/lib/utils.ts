@@ -37,6 +37,9 @@ export function formatTransactionError(e: unknown): string {
         msg += `: ${typeof raw === 'string' ? raw : JSON.stringify(raw)}`;
       } catch { /* ignore unserializable error details */ }
     }
+    if (msg.includes('invalid account')) {
+      msg += '. Disconnect and reconnect the wallet account shown as the batch creator, then retry.';
+    }
     return msg;
   }
   return String(e);

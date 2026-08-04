@@ -1,9 +1,50 @@
 'use client';
 import { toast } from 'sonner';
 import { decodeAndDeserialize } from './decodeAndDeserialize';
-import { Connection, PublicKey, VersionedTransaction } from '@solana/web3.js';
+import {
+  ComputeBudgetProgram,
+  Connection,
+  PublicKey,
+  TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
+} from '@solana/web3.js';
 import { WalletContextState } from '@solana/wallet-adapter-react';
 import { getAccountsForSimulation } from './getAccountsForSimulation';
+
+const SIMULATION_ACCOUNT_FETCH_CHUNK_SIZE = 100;
+const SIMULATION_COMPUTE_UNIT_LIMIT = 1_400_000;
+
+function isComputeUnitLimitInstruction(instruction: TransactionInstruction): boolean {
+  return instruction.programId.equals(ComputeBudgetProgram.programId) && instruction.data[0] === 2;
+}
+
+async function getExistingAccountAddresses({
+  connection,
+  addresses,
+}: {
+  connection: Connection;
+  addresses: string[];
+}): Promise<string[]> {
+  const uniqueAddresses = [...new Set(addresses)];
+  const existingAddresses: string[] = [];
+
+  for (let i = 0; i < uniqueAddresses.length; i += SIMULATION_ACCOUNT_FETCH_CHUNK_SIZE) {
+    const chunk = uniqueAddresses.slice(i, i + SIMULATION_ACCOUNT_FETCH_CHUNK_SIZE);
+    const accountInfos = await connection.getMultipleAccountsInfo(
+      chunk.map((address) => new PublicKey(address)),
+      'confirmed'
+    );
+
+    accountInfos.forEach((accountInfo, index) => {
+      if (accountInfo) {
+        existingAddresses.push(chunk[index]);
+      }
+    });
+  }
+
+  return existingAddresses;
+}
 
 export const simulateEncodedTransaction = async ({
   tx,
@@ -26,8 +67,17 @@ export const simulateEncodedTransaction = async ({
       additionalLookupTableAddresses,
     });
 
+    const simulationMessage = new TransactionMessage({
+      payerKey: message.payerKey,
+      recentBlockhash: message.recentBlockhash,
+      instructions: [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: SIMULATION_COMPUTE_UNIT_LIMIT }),
+        ...message.instructions.filter((instruction) => !isComputeUnitLimitInstruction(instruction)),
+      ],
+    });
+
     const transaction = new VersionedTransaction(
-      message.compileToV0Message(addressLookupTableAccounts)
+      simulationMessage.compileToV0Message(addressLookupTableAccounts)
     );
 
     const keys = await getAccountsForSimulation(
@@ -37,18 +87,10 @@ export const simulateEncodedTransaction = async ({
       addressLookupTableAccounts
     );
 
-    const missingAccounts = (
-      await Promise.all(
-        keys.map(async (key) => {
-          const accountInfo = await connection.getAccountInfo(new PublicKey(key));
-          return accountInfo ? null : key;
-        })
-      )
-    ).filter(Boolean);
-
-    if (missingAccounts.length) {
-      console.error(`Missing accounts on RPC: ${missingAccounts.join(', ')}`);
-    }
+    const existingKeys = await getExistingAccountAddresses({
+      connection,
+      addresses: keys,
+    });
 
     toast.loading('Simulating...', {
       id: 'simulation',
@@ -59,7 +101,7 @@ export const simulateEncodedTransaction = async ({
       commitment: 'confirmed',
       accounts: {
         encoding: 'base64',
-        addresses: keys,
+        addresses: existingKeys,
       },
     });
 

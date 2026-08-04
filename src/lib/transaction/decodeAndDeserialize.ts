@@ -27,12 +27,45 @@ interface DecodedTransaction {
 export interface DeserializedTransaction extends DecodedTransaction {
   message: TransactionMessage;
   accountKeys: PublicKey[];
+  signerKeys: PublicKey[];
   addressLookupTableAccounts: AddressLookupTableAccount[];
 }
 
 export interface EphemeralSignerDetectionResult {
   ephemeralSigners: number;
   matchedEphemeralSignerIndexes: number[];
+}
+
+function detectEphemeralSignersForTransactionPda({
+  staticAccountKeys,
+  transactionPda,
+  programId,
+}: {
+  staticAccountKeys: PublicKey[];
+  transactionPda: PublicKey;
+  programId: PublicKey;
+}): EphemeralSignerDetectionResult {
+  const staticAccountKeySet = new Set(staticAccountKeys.map((accountKey) => accountKey.toBase58()));
+  const matchedEphemeralSignerIndexes: number[] = [];
+
+  for (let ephemeralSignerIndex = 0; ephemeralSignerIndex < 255; ephemeralSignerIndex += 1) {
+    const [ephemeralSignerPda] = multisig.getEphemeralSignerPda({
+      transactionPda,
+      ephemeralSignerIndex,
+      programId,
+    });
+
+    if (staticAccountKeySet.has(ephemeralSignerPda.toBase58())) {
+      matchedEphemeralSignerIndexes.push(ephemeralSignerIndex);
+    }
+  }
+
+  return {
+    ephemeralSigners: matchedEphemeralSignerIndexes.length
+      ? matchedEphemeralSignerIndexes[matchedEphemeralSignerIndexes.length - 1] + 1
+      : 0,
+    matchedEphemeralSignerIndexes,
+  };
 }
 
 /**
@@ -109,11 +142,16 @@ export async function decodeAndDeserialize({
     .getAccountKeys({ addressLookupTableAccounts })
     .keySegments()
     .flat();
+  const signerKeys = decoded.versionedMessage.staticAccountKeys.slice(
+    0,
+    decoded.versionedMessage.header.numRequiredSignatures
+  );
 
   return {
     ...decoded,
     message,
     accountKeys,
+    signerKeys,
     addressLookupTableAccounts,
   };
 }
@@ -156,31 +194,39 @@ export function detectEphemeralSignersForTransaction({
   transactionIndex: bigint;
   programId: PublicKey;
 }): EphemeralSignerDetectionResult {
-  const staticAccountKeySet = new Set(staticAccountKeys.map((accountKey) => accountKey.toBase58()));
   const [transactionPda] = multisig.getTransactionPda({
     multisigPda,
     index: transactionIndex,
     programId,
   });
 
-  const matchedEphemeralSignerIndexes: number[] = [];
+  return detectEphemeralSignersForTransactionPda({
+    staticAccountKeys,
+    transactionPda,
+    programId,
+  });
+}
 
-  for (let ephemeralSignerIndex = 0; ephemeralSignerIndex < 255; ephemeralSignerIndex += 1) {
-    const [ephemeralSignerPda] = multisig.getEphemeralSignerPda({
-      transactionPda,
-      ephemeralSignerIndex,
-      programId,
-    });
+export function detectEphemeralSignersForBatchTransaction({
+  staticAccountKeys,
+  multisigPda,
+  batchIndex,
+  programId,
+}: {
+  staticAccountKeys: PublicKey[];
+  multisigPda: PublicKey;
+  batchIndex: bigint;
+  programId: PublicKey;
+}): EphemeralSignerDetectionResult {
+  const [transactionPda] = multisig.getTransactionPda({
+    multisigPda,
+    index: batchIndex,
+    programId,
+  });
 
-    if (staticAccountKeySet.has(ephemeralSignerPda.toBase58())) {
-      matchedEphemeralSignerIndexes.push(ephemeralSignerIndex);
-    }
-  }
-
-  return {
-    ephemeralSigners: matchedEphemeralSignerIndexes.length
-      ? matchedEphemeralSignerIndexes[matchedEphemeralSignerIndexes.length - 1] + 1
-      : 0,
-    matchedEphemeralSignerIndexes,
-  };
+  return detectEphemeralSignersForTransactionPda({
+    staticAccountKeys,
+    transactionPda,
+    programId,
+  });
 }
